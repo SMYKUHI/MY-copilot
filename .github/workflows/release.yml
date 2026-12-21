@@ -1,0 +1,31 @@
+name: Attach reviewed ZIP
+on:
+  push:
+    branches: ['release-assets/v*']
+permissions:
+  contents: write
+jobs:
+  upload:
+    if: github.repository == 'SMYKUHI/MY-copilot' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify and attach to an existing release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag=${GITHUB_REF_NAME#release-assets/}
+          [[ "$tag" =~ ^v[0-9][A-Za-z0-9_.-]*$ ]]
+          file="MY-copilot-$tag.zip"
+          [[ -f "$file" && ! -L "$file" ]]
+          digest=$(cat reviewed.sha256)
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          echo "$digest  $file" | sha256sum --check
+          gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p "$file" -D "$RUNNER_TEMP"
+          echo "$digest  $RUNNER_TEMP/$file" | sha256sum --check
