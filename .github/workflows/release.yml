@@ -7,6 +7,7 @@ permissions:
 jobs:
   upload:
     if: github.repository == 'SMYKUHI/MY-copilot' && !github.event.deleted
+    concurrency: attach-${{ github.ref }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -26,6 +27,39 @@ jobs:
           digest=$(cat reviewed.sha256)
           [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
           echo "$digest  $file" | sha256sum --check
-          gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY"
-          gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p "$file" -D "$RUNNER_TEMP"
-          echo "$digest  $RUNNER_TEMP/$file" | sha256sum --check
+          api="repos/$GITHUB_REPOSITORY/releases"
+          assets=$(gh api "$api/tags/$tag" --jq '.assets')
+          current=$(jq -r --arg name "$file" '.[] | select(.name == $name) | .id' <<<"$assets")
+          verify() {
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" -p "$1" -D "$RUNNER_TEMP"
+            echo "$digest  $RUNNER_TEMP/$1" | sha256sum --check
+          }
+          if [[ -z "$current" ]]; then
+            gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY"
+          else
+            old=$(gh api "$api/assets/$current" --jq .digest)
+            if [[ "$old" == "sha256:$digest" ]]; then
+              verify "$file"
+              exit 0
+            fi
+            previous=$(cat previous.sha256)
+            [[ "$previous" =~ ^[a-f0-9]{64}$ && "$old" == "sha256:$previous" ]]
+            stage="candidate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.zip"
+            cp "$file" "$stage"
+            gh release upload "$tag" "$stage" --repo "$GITHUB_REPOSITORY"
+            verify "$stage"
+            candidate=$(gh api "$api/tags/$tag" --jq ".assets[] | select(.name == \"$stage\") | .id")
+            [[ "$candidate" =~ ^[0-9]+$ ]]
+            rename() {
+              gh api --silent -X PATCH "$api/assets/$1" -f name="$2"
+            }
+            rename "$current" "previous-$current.zip"
+            if ! rename "$candidate" "$file"; then
+              rename "$current" "$file"
+              exit 1
+            fi
+          fi
+          verify "$file"
+          if [[ -n "$current" ]]; then
+            gh api --silent -X DELETE "$api/assets/$current"
+          fi

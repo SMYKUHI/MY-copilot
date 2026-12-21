@@ -1,5 +1,6 @@
 """Build a reviewed snapshot and optionally attach it to an existing release."""
 import argparse
+import base64
 import hashlib
 import io
 import json
@@ -35,16 +36,23 @@ def snapshot(source):
         raise SystemExit('Invalid release list')
     files = {}
     for name in names:
-        if not re.fullmatch(r'(?:[\w-]+/)*[\w-][\w.-]*\.(md|csv|json|py|zip)', name):
+        if not re.fullmatch(r'(?:[\w-]+/)*[\w-][\w.-]*\.(md|csv|json|jsonl|txt|py|zip)', name):
             raise SystemExit(f'Unsafe path: {name}')
         if name not in blobs:
             raise SystemExit(f'Missing or non-regular file: {name}')
         data = git('cat-file', 'blob', blobs[name])
         if not name.endswith('.zip'):
             for n, line in enumerate(data.decode('utf8').splitlines(), 1):
-                if RISK.search(line):
+                if RISK.search(line.replace('00000000-0000-4000-8000-', 'demo-')):
                     raise SystemExit(f'Review required: {name} line {n}')
         files[name] = data
+    if len(files['masters/project_master.csv'].splitlines()) != 1:
+        raise SystemExit('Project register must be empty')
+    posts = files['examples/teams.posts.jsonl'].splitlines()
+    payload = b''.join(base64.b64decode(json.loads(line)['data'], validate=True)
+                       for line in posts)
+    if payload != files['examples/delta.02.json'].rstrip(b'\n'):
+        raise SystemExit('Unexpected encoded demo data')
     return files
 
 
@@ -53,9 +61,8 @@ def check_skills(files):
     manifest = json.loads(files['agent/package_manifest.json'])
     pending = {p for p in files if p.endswith('.zip')}
     resources = {'resources/' + Path(p).name: data for p, data in files.items()
-                 if p.startswith(('masters/', 'schema/')) or p in
-                 ('automation/excel_transport.md', 'automation/result.schema.json')}
-    resources['scripts/merge_snapshot.py'] = files['agent/scripts/merge_snapshot.py']
+                 if p.startswith(('masters/', 'schema/'))}
+    resources['scripts/project_memory.py'] = files['agent/scripts/project_memory.py']
     for skill in manifest['skills']:
         name = skill['name']
         path = f'agent/dist/{name}.zip'

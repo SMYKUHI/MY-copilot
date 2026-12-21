@@ -27,3 +27,21 @@ git switch main
 ```
 
 Actions の「Attach reviewed ZIP」でアップロードと再ダウンロードの照合結果を確認します。
+
+### 同じタグの ZIP を更新する場合
+
+例として v0 を更新する場合は、手順 1〜3 のタグを v0 に変更します。生成した ZIP は配布ブランチへの切り替え前にリポジトリの外へ移動します。既存の配布ブランチに main の変更を取り込み、旧版の SHA-256 を指定してから新版を登録します。
+
+```bash
+git switch release-assets/v0
+git merge --no-edit main
+cp reviewed.sha256 previous.sha256
+cp ../MY-copilot-v0.zip ./
+echo '確認済みの新版のSHA256をここに記入' > reviewed.sha256
+git add MY-copilot-v0.zip previous.sha256 reviewed.sha256
+git commit -m "Update reviewed v0 package"
+git push origin HEAD
+git switch main
+```
+
+公開中の同名ファイルが指定した旧版と一致した場合のみ、Actions が新版を仮名でアップロードして照合します。名前を切り替え、元のファイル名で再度照合してから旧版の添付を削除します。過去の ZIP は配布ブランチの履歴に残ります。
