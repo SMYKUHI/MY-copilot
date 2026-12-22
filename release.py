@@ -43,16 +43,21 @@ def snapshot(source):
         data = git('cat-file', 'blob', blobs[name])
         if not name.endswith('.zip'):
             for n, line in enumerate(data.decode('utf8').splitlines(), 1):
+                if name == 'agent/scripts/feedback_memory.py':
+                    # Literal formula prefix in the CSV injection check.
+                    line = line.replace("startswith(('=','+','-','@'))", "startswith(...)")
                 if RISK.search(line.replace('00000000-0000-4000-8000-', 'demo-')):
                     raise SystemExit(f'Review required: {name} line {n}')
         files[name] = data
-    if len(files['masters/project_master.csv'].splitlines()) != 1:
-        raise SystemExit('Project register must be empty')
-    posts = files['examples/teams.posts.jsonl'].splitlines()
-    payload = b''.join(base64.b64decode(json.loads(line)['data'], validate=True)
-                       for line in posts)
-    if payload != files['examples/delta.02.json'].rstrip(b'\n'):
-        raise SystemExit('Unexpected encoded demo data')
+    for register in ('project', 'writing_rule', 'review_rule', 'behavior_rule'):
+        if len(files[f'masters/{register}_master.csv'].splitlines()) != 1:
+            raise SystemExit(f'{register} register must be empty')
+    for prefix, delta in (('', 'delta.02'), ('feedback.', 'feedback.delta.add')):
+        posts = files[f'examples/{prefix}teams.posts.jsonl'].splitlines()
+        payload = b''.join(base64.b64decode(json.loads(line)['data'], validate=True)
+                           for line in posts)
+        if payload != files[f'examples/{delta}.json'].rstrip(b'\n'):
+            raise SystemExit(f'Unexpected encoded demo data for {delta}')
     return files
 
 
@@ -63,6 +68,7 @@ def check_skills(files):
     resources = {'resources/' + Path(p).name: data for p, data in files.items()
                  if p.startswith(('masters/', 'schema/'))}
     resources['scripts/project_memory.py'] = files['agent/scripts/project_memory.py']
+    resources['scripts/feedback_memory.py'] = files['agent/scripts/feedback_memory.py']
     for skill in manifest['skills']:
         name = skill['name']
         path = f'agent/dist/{name}.zip'
