@@ -1,6 +1,5 @@
 """Build a reviewed snapshot and optionally attach it to an existing release."""
 import argparse
-import base64
 import hashlib
 import io
 import json
@@ -13,7 +12,7 @@ import zipfile
 REPO = 'SMYKUHI/MY-copilot'
 FILES = Path(__file__).with_name('release-files.txt')
 RISK = re.compile(
-    r'@|-----BEGIN .*PRIVATE KEY|github_pat_|gh[pousr]_|AKIA[A-Z0-9]{16}|sk-[\w-]{15,}'
+    r'@|-----BEGIN .*PRIVATE KEY|github_pat_|gh[pousr]_|AKIA[A-Z0-9]{16}|sk-[A-Za-z0-9_-]{15,}'
     r'|(?:api[_-]?key|password|secret|token)["\x27]?\s*[:=]\s*\S+|Bearer\s+\S+'
     r'|/home/|[\\/]Users[\\/]|\.sharepoint\.com|github\.com/|〒\d'
     r'|(?<![\w-])0\d{1,4}[- ]?\d{1,4}[- ]?\d{4}(?!\d)|\x00', re.I)
@@ -36,58 +35,62 @@ def snapshot(source):
         raise SystemExit('Invalid release list')
     files = {}
     for name in names:
-        if not re.fullmatch(r'(?:[\w-]+/)*[\w-][\w.-]*\.(md|csv|json|jsonl|txt|py|zip)', name):
+        if not re.fullmatch(r'(?:[\w-]+/)*[\w-][\w.-]*\.(md|zip|xlsx)', name):
             raise SystemExit(f'Unsafe path: {name}')
         if name not in blobs:
             raise SystemExit(f'Missing or non-regular file: {name}')
-        data = git('cat-file', 'blob', blobs[name])
-        if not name.endswith('.zip'):
-            for n, line in enumerate(data.decode('utf8').splitlines(), 1):
-                if name == 'agent/scripts/feedback_memory.py':
-                    # Literal formula prefix in the CSV injection check.
-                    line = line.replace("startswith(('=','+','-','@'))", "startswith(...)")
-                if RISK.search(line.replace('00000000-0000-4000-8000-', 'demo-')):
-                    raise SystemExit(f'Review required: {name} line {n}')
-        files[name] = data
-    for register in ('project', 'writing_rule', 'review_rule', 'behavior_rule'):
-        if len(files[f'masters/{register}_master.csv'].splitlines()) != 1:
-            raise SystemExit(f'{register} register must be empty')
-    for prefix, delta in (('', 'delta.02'), ('feedback.', 'feedback.delta.add')):
-        posts = files[f'examples/{prefix}teams.posts.jsonl'].splitlines()
-        payload = b''.join(base64.b64decode(json.loads(line)['data'], validate=True)
-                           for line in posts)
-        if payload != files[f'examples/{delta}.json'].rstrip(b'\n'):
-            raise SystemExit(f'Unexpected encoded demo data for {delta}')
+        files[name] = git('cat-file', 'blob', blobs[name])
     return files
 
 
-def check_skills(files):
-    # Every embedded document must match a scanned, standalone file.
-    manifest = json.loads(files['agent/package_manifest.json'])
-    pending = {p for p in files if p.endswith('.zip')}
-    resources = {'resources/' + Path(p).name: data for p, data in files.items()
-                 if p.startswith(('masters/', 'schema/'))}
-    resources['scripts/project_memory.py'] = files['agent/scripts/project_memory.py']
-    resources['scripts/feedback_memory.py'] = files['agent/scripts/feedback_memory.py']
-    for skill in manifest['skills']:
-        name = skill['name']
-        path = f'agent/dist/{name}.zip'
-        pending.remove(path)
-        raw = files[path]
-        if hashlib.sha256(raw).hexdigest() != skill['sha256']:
-            raise SystemExit(f'Hash mismatch: {path}')
-        resources['SKILL.md'] = files[f'agent/skills/{name}/SKILL.md']
-        with zipfile.ZipFile(io.BytesIO(raw)) as z:
-            if (z.comment or sorted(z.namelist()) != sorted(skill['files'])
-                    or len(set(z.namelist())) != len(z.namelist())):
-                raise SystemExit(f'Unexpected ZIP contents: {path}')
+def scan(name, data):
+    for n, line in enumerate(data.decode('utf8').splitlines(), 1):
+        if name.endswith('/scripts/feedback_memory.py'):
+            line = line.replace("startswith(('=','+','-','@'))", "startswith(...)")
+        if RISK.search(line):
+            raise SystemExit(f'Review required: {name} line {n}')
+
+
+def check_packages(files):
+    # Initial workbooks must be byte-identical to the reviewed blank templates.
+    approved = {}
+    for line in FILES.with_name('initial.sha256').read_text(encoding='utf8').splitlines():
+        digest, name = line.split('  ', 1)
+        approved[name] = digest
+    actual = {p: hashlib.sha256(data).hexdigest() for p, data in files.items()
+              if p.endswith('.xlsx')}
+    if not actual or actual != approved:
+        raise SystemExit('Review initial workbooks before updating initial.sha256')
+
+    shared = {}
+    for name, data in files.items():
+        if name in approved:
+            continue
+        if name.endswith('.md'):
+            scan(name, data)
+            continue
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            names = z.namelist()
+            if (z.comment or 'SKILL.md' not in names or len(names) != len(set(names))
+                    or sum(i.file_size for i in z.infolist()) > 25 * 1024 * 1024):
+                raise SystemExit(f'Unexpected archive: {name}')
             for info in z.infolist():
-                expected = resources.get(info.filename)
-                if (info.comment or info.extra or expected is None
-                        or info.file_size != len(expected) or z.read(info) != expected):
-                    raise SystemExit(f'Unexpected resource in {path}')
-    if pending:
-        raise SystemExit('Unlisted archive')
+                path = info.filename
+                if (info.comment or info.extra or info.external_attr >> 16 != 0o100644
+                        or not re.fullmatch(r'SKILL\.md|scripts/\w+\.py|resources/\w[\w.-]*\.(csv|json)', path)):
+                    raise SystemExit(f'Unexpected member in {name}')
+                raw = z.read(info)
+                scan(f'{name}/{path}', raw)
+                if path != 'SKILL.md' and shared.setdefault(path, raw) != raw:
+                    raise SystemExit(f'Conflicting resource: {path}')
+                if path.endswith(('_rule_master.csv', '/project_master.csv')) and len(raw.splitlines()) != 1:
+                    raise SystemExit(f'Non-empty register: {path}')
+                if path.endswith('.json'):
+                    obj = json.loads(raw)
+                    if path.endswith('/project.initial.json') and any(obj['t'].values()):
+                        raise SystemExit('Non-empty project')
+                if path.endswith('.py'):
+                    compile(raw, path, 'exec')
 
 
 def main():
@@ -99,7 +102,7 @@ def main():
     if not re.fullmatch(r'v[0-9][\w.-]*', args.tag):
         parser.error('Expected a version tag such as v1.0')
     files = snapshot(args.source)
-    check_skills(files)
+    check_packages(files)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w') as z:
         for path, data in sorted(files.items()):
